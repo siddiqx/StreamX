@@ -1121,7 +1121,7 @@ class TelegramBotService:
         try:
             client = await mtproto_service.get_client()
             bot_entity = "Stream1_X_bot"
-            messages = await asyncio.wait_for(client.get_messages(bot_entity, limit=200), timeout=6.0)
+            messages = await asyncio.wait_for(client.get_messages(bot_entity, limit=50), timeout=20.0)
             async with AsyncSessionLocal() as session:
                 existing_tids = set((await session.execute(select(TelegramTransfer.telegram_message_id))).scalars().all())
                 existing_fwds = set((await session.execute(select(TelegramTransfer.forwarded_message_id))).scalars().all())

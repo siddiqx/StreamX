@@ -127,36 +127,23 @@ function isDuplicateUpdate(updateId) {
 
 const DEFAULT_FALLBACK_BACKEND_URL = null;
 
-async function isBackendAlive(baseUrl, timeoutMs = 2000) {
+async function isBackendAlive(baseUrl, timeoutMs = 3000) {
   if (!baseUrl) return false;
   try {
     const cleanUrl = baseUrl.replace(/\/+$/, "");
-    // Check system status to verify backend has a functional Drive connection
+    // Fast /health probe first (does not block on Google Drive / Telegram API calls)
+    const healthRes = await fetch(`${cleanUrl}/health`, {
+      method: "GET",
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (healthRes.ok) {
+      return true;
+    }
     const statusRes = await fetch(`${cleanUrl}/system/status`, {
       method: "GET",
       signal: AbortSignal.timeout(timeoutMs),
     });
-    if (statusRes.ok) {
-      try {
-        const data = await statusRes.json();
-        // If Google Drive is configured but connection failed, backend cannot stream or serve
-        if (data.drive && data.drive.configured && data.drive.connected === false) {
-          return false;
-        }
-        // If library is completely empty on cloud fallback, don't hijack edge autonomous catalog
-        if (cleanUrl.includes("onrender.com") && data.library && data.library.total_items === 0) {
-          return false;
-        }
-        return true;
-      } catch (_) {
-        return true;
-      }
-    }
-    const res = await fetch(`${cleanUrl}/health`, {
-      method: "GET",
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    return res.ok || res.status === 200;
+    return statusRes.ok;
   } catch {
     return false;
   }
@@ -198,7 +185,7 @@ async function getLiveBackendUrl(env) {
   // 1. Check explicit environment variable (STREAMX_BACKEND_URL or BACKEND_URL)
   const envBackend = (env?.STREAMX_BACKEND_URL || env?.BACKEND_URL || "").trim().replace(/\/+$/, "");
   if (envBackend && isValidBackendUrl(envBackend)) {
-    if (await isBackendAlive(envBackend, 1500)) {
+    if (await isBackendAlive(envBackend, 3500)) {
       dynamicBackendUrl = envBackend;
       lastTunnelFetch = now;
       return dynamicBackendUrl;
@@ -378,7 +365,7 @@ async function getDynamicCatalog(env) {
               .replace(/\[[^\]]*\]/g, "")
               .replace(/\([^\)]*\)/g, "")
               .replace(/@[a-zA-Z0-9_]+/g, "")
-              .replace(/\.(mkv|mp4|avi|mov|webm)$/i, "")
+              .replace(/(?:\.(?:mkv|mp4|avi|mov|webm))+$/i, "")
               .replace(/\b(EP?\d+|S\d+[-_ ]*E\d+|S\d+|\d+p|1080p|720p|4k|2160p|Sub|Dual|AAC|HEVC|x264|x265|WEB-DL|BluRay|HDTV)\b/gi, "")
               .replace(/[-_.]+/g, " ")
               .trim()

@@ -50,6 +50,10 @@ class MetadataService:
                 sys.path.insert(0, str(repo_root))
             from scripts.export_snapshot import export_catalog_snapshot
             await export_catalog_snapshot()
+            import os
+            if os.getenv("TESTING", "").lower() not in ("1", "true", "yes"):
+                from app.workers.transfer_worker import transfer_worker
+                await transfer_worker.broadcast_catalog_to_edge()
         except Exception as ex:
             logger.debug(f"Catalog snapshot trigger note: {ex}")
 
@@ -100,7 +104,7 @@ class MetadataService:
             MetadataEntity.provider_id == details.provider_id,
         )
         res = await session.execute(stmt)
-        entity = res.scalar_one_or_none()
+        entity = res.scalars().first()
 
         orig_lang = None
         countries = []
