@@ -48,6 +48,14 @@ class Settings(BaseSettings):
     TELEGRAM_WEBHOOK_SECRET: Optional[str] = Field(
         default=None, description="Secret token to authenticate incoming Telegram webhook requests"
     )
+    TELEGRAM_WEBHOOK_URL: str = Field(
+        default="https://streamx-worker.siddiqsiddiq00012.workers.dev/telegram/webhook",
+        description="Public 24/7 Cloudflare Worker edge webhook URL for Telegram Bot",
+    )
+    TELEGRAM_FORCE_POLLING: bool = Field(
+        default=False,
+        description="If True, forces long-polling getUpdates instead of 24/7 Cloudflare Worker webhook mode",
+    )
 
     # Google Drive
     GOOGLE_CLIENT_ID: Optional[str] = Field(default=None, description="Google OAuth Client ID")

@@ -2,7 +2,7 @@
 
 import asyncio
 from contextlib import asynccontextmanager
-from typing import AsyncGenerator
+from typing import AsyncGenerator, Optional
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -60,8 +60,16 @@ async def _run_metadata_worker_supervisor() -> None:
         await asyncio.sleep(5)
 
 
-async def _run_telegram_sync_supervisor() -> None:
+async def _run_telegram_sync_supervisor(
+    initial_drive_sync_task: Optional[asyncio.Task] = None,
+) -> None:
     """Watchdog loop to keep MTProto sync scanning for queued media immediately on boot and every 30s."""
+    if initial_drive_sync_task is not None:
+        try:
+            await asyncio.wait_for(asyncio.shield(initial_drive_sync_task), timeout=30.0)
+        except Exception as e:
+            logger.debug(f"Initial Drive sync wait note before Telegram sync: {e}")
+
     while True:
         try:
             if bot_service.is_configured() and mtproto_service.is_configured():
@@ -88,12 +96,18 @@ async def _run_drive_sync_supervisor() -> None:
 
 
 async def _run_keep_alive_ping() -> None:
-    """Self-ping loop to prevent free-tier cloud containers (Render) from spinning down."""
+    """Self-ping loop to prevent free-tier cloud containers (HF Spaces / Render) from spinning down."""
     if not settings.KEEP_ALIVE_ENABLED:
         return
 
+    space_host = os.getenv("SPACE_HOST")
+    if space_host:
+        target_url = f"https://{space_host.strip()}"
+    elif os.getenv("RENDER"):
+        target_url = settings.RENDER_EXTERNAL_URL or os.getenv("RENDER_EXTERNAL_URL")
+    else:
+        target_url = os.getenv("RENDER_EXTERNAL_URL") or None
 
-    target_url = settings.RENDER_EXTERNAL_URL or os.getenv("RENDER_EXTERNAL_URL")
     if not target_url:
         return
 
@@ -124,8 +138,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     log_event("DATABASE_INITIALIZED")
 
     # Sync existing master media files from Google Drive in the background
+    drive_init_task = None
     if drive_service.is_configured():
-        asyncio.create_task(drive_service.sync_library_to_db())
+        drive_init_task = asyncio.create_task(drive_service.sync_library_to_db())
 
     # Start Telegram bot polling under watchdog supervisor
     bot_task = None
@@ -167,7 +182,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     drive_sync_task = asyncio.create_task(_run_drive_sync_supervisor())
 
     # Start periodic Telegram MTProto forwarded message sync
-    telegram_sync_task = asyncio.create_task(_run_telegram_sync_supervisor())
+    telegram_sync_task = asyncio.create_task(_run_telegram_sync_supervisor(drive_init_task))
 
     # Start 24/7 keep-alive background ping
     keep_alive_task = asyncio.create_task(_run_keep_alive_ping())
@@ -231,6 +246,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         try:
             await bot_task
         except asyncio.CancelledError:
+            pass
+        # Ensure 24/7 Cloudflare Worker webhook remains permanently active when backend shuts down
+        try:
+            await bot_service.ensure_webhook_registered()
+        except Exception:
             pass
 
     if worker_task:

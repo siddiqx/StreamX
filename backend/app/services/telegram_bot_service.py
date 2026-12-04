@@ -1205,6 +1205,11 @@ class TelegramBotService:
                     await session.commit()
                     log_event("MTPROTO_SYNC_ENQUEUED_TRANSFERS", count=new_count)
                     try:
+                        from app.workers.transfer_worker import transfer_worker
+                        asyncio.create_task(transfer_worker.broadcast_transfers_to_edge())
+                    except Exception:
+                        pass
+                    try:
                         file_lines = "\n".join([f"• <code>{html.escape(fn)}</code> ({format_bytes(fs)})" for fn, fs, _ in enqueued_transfers[:5]])
                         more_txt = f"\n<i>...and {len(enqueued_transfers) - 5} more files</i>" if len(enqueued_transfers) > 5 else ""
                         await self.send_message(
@@ -1223,51 +1228,110 @@ class TelegramBotService:
             logger.warning(f"MTProto message sync check error: {e}", exc_info=True)
             return 0
 
-    async def start_polling(self) -> None:
-        """Start polling loop for incoming Telegram updates."""
+    async def ensure_webhook_registered(self) -> bool:
+        """Ensure Telegram webhook is correctly registered with Cloudflare Worker 24/7 gateway.
+
+        Verifies current getWebhookInfo, auto-heals if missing, outdated, or in error.
+        Does not drop pending updates.
+        """
         if not self.is_configured():
-            logger.warning("Telegram Bot Token is not configured. Polling not started.")
+            return False
+
+        # In testing environment with mocked clients, skip live network calls
+        if os.getenv("PYTEST_CURRENT_TEST") or settings.STREAMX_ENV == "testing":
+            return True
+
+        target_url = getattr(
+            settings,
+            "TELEGRAM_WEBHOOK_URL",
+            "https://streamx-worker.siddiqsiddiq00012.workers.dev/telegram/webhook",
+        )
+        secret_token = settings.TELEGRAM_WEBHOOK_SECRET
+
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                res = await client.get(f"{self.base_url}/getWebhookInfo")
+                if res.status_code == 200:
+                    data = res.json().get("result", {})
+                    current_url = data.get("url", "")
+                    last_error = data.get("last_error_message", "")
+                    if current_url == target_url and not last_error:
+                        return True
+
+                payload: Dict[str, Any] = {
+                    "url": target_url,
+                    "allowed_updates": ["message", "edited_message", "channel_post"],
+                    "drop_pending_updates": False,
+                }
+                if secret_token:
+                    payload["secret_token"] = secret_token
+
+                set_res = await client.post(f"{self.base_url}/setWebhook", json=payload)
+                if set_res.status_code == 200 and set_res.json().get("ok"):
+                    log_event("TELEGRAM_WEBHOOK_REGISTERED", url=target_url)
+                    return True
+                else:
+                    logger.warning(f"Failed to register Telegram webhook: {set_res.text}")
+                    return False
+        except Exception as e:
+            logger.warning(f"Error ensuring Telegram webhook registration: {e}")
+            return False
+
+    async def start_polling(self) -> None:
+        """Run the Telegram bot ingestion engine.
+
+        By default, operates in 24/7 Cloudflare Worker Webhook mode:
+        1. Ensures the Telegram Bot webhook is permanently active pointing to the Cloudflare Worker.
+        2. Registers bot command menus (/start, /help, /status, etc.) with Telegram.
+        3. Continuously monitors webhook health and performs auto-healing every 60s.
+        4. If TELEGRAM_FORCE_POLLING is enabled, temporarily switches to long-polling and restores
+           the webhook on shutdown.
+        """
+        if not self.is_configured():
+            logger.warning("Telegram Bot Token is not configured. Bot engine not started.")
             return
 
         self.running = True
-
-        # Check if webhook is active (e.g. Cloudflare Worker handling updates 24/7)
-        webhook_active = False
-        try:
-            async with httpx.AsyncClient(timeout=10.0) as init_client:
-                wh_res = await init_client.get(f"{self.base_url}/getWebhookInfo")
-                if wh_res.status_code == 200:
-                    wh_data = wh_res.json().get("result", {})
-                    wh_url = wh_data.get("url", "")
-                    if wh_url:
-                        webhook_active = True
-                        last_err = wh_data.get("last_error_message", "")
-                        log_event("TELEGRAM_WEBHOOK_ACTIVE_MODE", url=wh_url, last_error=last_err)
-                        # Auto-heal: If webhook had an error or secret_token needs refreshing, re-register with secret
-                        if last_err or settings.TELEGRAM_WEBHOOK_SECRET:
-                            try:
-                                payload: Dict[str, Any] = {
-                                    "url": wh_url,
-                                    "allowed_updates": ["message", "edited_message", "channel_post"],
-                                    "drop_pending_updates": False,
-                                }
-                                if settings.TELEGRAM_WEBHOOK_SECRET:
-                                    payload["secret_token"] = settings.TELEGRAM_WEBHOOK_SECRET
-                                fix_res = await init_client.post(f"{self.base_url}/setWebhook", json=payload)
-                                if fix_res.status_code == 200:
-                                    logger.info("StreamX Webhook Auto-Heal: Verified and updated secret token with Telegram.")
-                            except Exception as heal_err:
-                                logger.debug(f"Webhook auto-heal attempt: {heal_err}")
-        except Exception as e:
-            logger.debug(f"Webhook check at startup: {e}")
 
         # Register command menu in Telegram so Menu button ([/]) appears
         try:
             await self.register_bot_commands()
         except Exception as e:
-            logger.debug(f"Could not register commands at polling start: {e}")
+            logger.debug(f"Could not register commands at startup: {e}")
 
-        # When local backend is active, clear any existing webhook so long-polling (getUpdates) receives all updates directly
+        # Check if forced long-polling mode is explicitly requested
+        if getattr(settings, "TELEGRAM_FORCE_POLLING", False):
+            await self._run_long_polling()
+            return
+
+        # --- 24/7 Autonomous Webhook Mode (Default) ---
+        await self.ensure_webhook_registered()
+        log_event(
+            "TELEGRAM_BOT_RUNNING_WEBHOOK_MODE",
+            webhook_url=getattr(settings, "TELEGRAM_WEBHOOK_URL", ""),
+        )
+
+        while self.running:
+            try:
+                # Periodic health check & auto-heal every 60 seconds
+                await asyncio.sleep(60)
+                if not self.running:
+                    break
+                await self.ensure_webhook_registered()
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                logger.debug(f"Webhook watchdog health check notice: {e}")
+                await asyncio.sleep(10)
+
+        # On exit, guarantee the 24/7 webhook remains registered
+        try:
+            await self.ensure_webhook_registered()
+        except Exception:
+            pass
+
+    async def _run_long_polling(self) -> None:
+        """Run explicit long-polling (getUpdates) loop."""
         try:
             async with httpx.AsyncClient(timeout=15.0) as init_client:
                 await init_client.post(f"{self.base_url}/deleteWebhook", json={"drop_pending_updates": False})
@@ -1278,63 +1342,61 @@ class TelegramBotService:
         log_event("TELEGRAM_POLLING_STARTED", forward_target_configured=self.is_forward_target_configured())
 
         consecutive_errors = 0
-        while self.running:
-            try:
-                async with httpx.AsyncClient(timeout=45.0) as client:
-                    while self.running:
-                        try:
-                            params: Dict[str, Any] = {"timeout": 30}
-                            if self.last_update_id:
-                                params["offset"] = self.last_update_id + 1
+        try:
+            while self.running:
+                try:
+                    async with httpx.AsyncClient(timeout=45.0) as client:
+                        while self.running:
+                            try:
+                                params: Dict[str, Any] = {"timeout": 30}
+                                if self.last_update_id:
+                                    params["offset"] = self.last_update_id + 1
 
-                            res = await client.get(f"{self.base_url}/getUpdates", params=params)
-                            if res.status_code == 200:
+                                res = await client.get(f"{self.base_url}/getUpdates", params=params)
+                                if res.status_code == 200:
+                                    consecutive_errors = 0
+                                    data = res.json()
+                                    updates = data.get("result", [])
+                                    if isinstance(updates, list):
+                                        for update in updates:
+                                            update_id = update.get("update_id")
+                                            if update_id:
+                                                self.last_update_id = max(self.last_update_id, update_id)
+                                            try:
+                                                await self.process_update(update)
+                                            except Exception as update_err:
+                                                logger.error(
+                                                    f"Error processing Telegram update {update_id}: {update_err}",
+                                                    exc_info=True,
+                                                )
+                                elif res.status_code == 409:
+                                    logger.info("Conflict 409: Webhook detected during polling. Returning.")
+                                    return
+                                else:
+                                    logger.warning(f"Telegram getUpdates returned status {res.status_code}")
+                                    await asyncio.sleep(5)
+                            except httpx.TimeoutException:
                                 consecutive_errors = 0
-                                data = res.json()
-                                updates = data.get("result", [])
-                                if isinstance(updates, list):
-                                    for update in updates:
-                                        update_id = update.get("update_id")
-                                        if update_id:
-                                            self.last_update_id = max(self.last_update_id, update_id)
-                                        try:
-                                            await self.process_update(update)
-                                        except Exception as update_err:
-                                            logger.error(
-                                                f"Error processing Telegram update {update_id}: {update_err}",
-                                                exc_info=True,
-                                            )
-                            elif res.status_code == 409:
-                                logger.info("Telegram getUpdates returned 409 Conflict: checking if webhook is active...")
-                                try:
-                                    wh_check = await client.get(f"{self.base_url}/getWebhookInfo")
-                                    if wh_check.status_code == 200 and wh_check.json().get("result", {}).get("url"):
-                                        logger.info("Webhook active detected. Switching to 24/7 Webhook mode.")
-                                        return
-                                except Exception:
-                                    pass
-                                await asyncio.sleep(5)
-                            else:
-                                logger.warning(f"Telegram getUpdates returned status {res.status_code}")
-                                await asyncio.sleep(5)
-                        except httpx.TimeoutException:
-                            # Normal long-polling timeout, continue loop
-                            consecutive_errors = 0
-                            continue
-                        except asyncio.CancelledError:
-                            return
-                        except Exception as e:
-                            consecutive_errors += 1
-                            logger.error(f"Error in Telegram bot polling iteration ({consecutive_errors}): {e}")
-                            await asyncio.sleep(min(2 * consecutive_errors, 15))
-                            if consecutive_errors >= 3:
-                                # Recreate client with fresh connection pool
-                                break
-            except asyncio.CancelledError:
-                break
-            except Exception as outer_e:
-                logger.error(f"Error in Telegram client session: {outer_e}")
-                await asyncio.sleep(5)
+                                continue
+                            except asyncio.CancelledError:
+                                return
+                            except Exception as e:
+                                consecutive_errors += 1
+                                logger.error(f"Error in Telegram bot polling iteration ({consecutive_errors}): {e}")
+                                await asyncio.sleep(min(2 * consecutive_errors, 15))
+                                if consecutive_errors >= 3:
+                                    break
+                except asyncio.CancelledError:
+                    break
+                except Exception as outer_e:
+                    logger.error(f"Error in Telegram client session: {outer_e}")
+                    await asyncio.sleep(5)
+        finally:
+            # When leaving long-polling, immediately restore the 24/7 Cloudflare Webhook!
+            try:
+                await self.ensure_webhook_registered()
+            except Exception as restore_err:
+                logger.warning(f"Failed to restore webhook after long-polling: {restore_err}")
 
         log_event("TELEGRAM_POLLING_STOPPED")
 
