@@ -374,3 +374,21 @@ def test_partial_series_title_is_not_treated_as_exact_tmdb_match():
     assert parsed.clean_title == "Naruto"
     assert parsed.media_type == "tv"
     assert calculate_match_confidence(parsed, candidate) < 0.86
+
+def test_double_extension_and_bracketed_episode():
+    """Double video extensions (.mkv.mkv) and bracketed episode numbers ([01]) must parse cleanly."""
+    p = parse_filename("Konosuba S1 [01] [720p].mkv.mkv")
+    assert p.clean_title == "Konosuba"
+    assert p.season == 1
+    assert p.episode == 1
+    assert p.quality == "720p"
+    assert p.media_type == "tv"
+
+
+def test_bracketed_episode_without_season():
+    p = parse_filename("Konosuba [01] [720p].mkv")
+    assert p.clean_title == "Konosuba"
+    assert p.season == 1
+    assert p.episode == 1
+    assert p.quality == "720p"
+    assert p.media_type == "tv"

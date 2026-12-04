@@ -60,10 +60,20 @@ _EP_PATTERNS = (
 
 def _remove_extension(value: str) -> str:
     value = os.path.basename(value.strip())
-    lower = value.lower()
-    for ext in VIDEO_EXTENSIONS:
-        if lower.endswith(ext):
-            return value[:-len(ext)]
+    stripped_video_ext = False
+    while True:
+        lower = value.lower()
+        matched = False
+        for ext in VIDEO_EXTENSIONS:
+            if lower.endswith(ext):
+                value = value[:-len(ext)]
+                stripped_video_ext = True
+                matched = True
+                break
+        if not matched:
+            break
+    if stripped_video_ext:
+        return value
     return re.sub(r"\.[A-Za-z0-9]{2,5}$", "", value)
 
 
@@ -111,6 +121,7 @@ def _strip_bracket_noise(value: str, max_depth: int = 3) -> str:
         if (
             re.fullmatch(r"(?:S|Season)\s*\d{1,2}|(?:EP|Episode|E)\s*\d{1,4}", inner, re.I)
             or re.search(r"(?i)\b(?:S|Season)\s*\d{1,2}\s*[._ ,-]*\s*(?:EP|Episode|E)\s*\d{1,4}\b", inner)
+            or re.fullmatch(r"0*\d{1,4}(?:v\d+)?", inner, re.I)
         ):
             return " " + inner + " "
         if (
