@@ -810,7 +810,16 @@ class TransferWorker:
                     break
 
         # Concurrently stream from Telegram while streaming to Google Drive with active watchdog
-        await asyncio.gather(download_producer(), upload_consumer(), transfer_watchdog())
+        watchdog_task = asyncio.create_task(transfer_watchdog())
+        try:
+            await asyncio.gather(download_producer(), upload_consumer())
+        finally:
+            watchdog_task.cancel()
+            try:
+                await watchdog_task
+            except asyncio.CancelledError:
+                pass
+
         if watchdog_error:
             raise watchdog_error
 
@@ -960,9 +969,11 @@ class TransferWorker:
             if settings.TELEGRAM_WEBHOOK_SECRET:
                 headers["X-Telegram-Bot-Api-Secret-Token"] = settings.TELEGRAM_WEBHOOK_SECRET
 
-            async with httpx.AsyncClient(timeout=5.0) as client:
+            async with httpx.AsyncClient(timeout=15.0) as client:
                 res = await client.post(worker_url, json={"catalog": catalog_data}, headers=headers)
                 log_event("EDGE_CATALOG_SYNC_RESULT", status_code=res.status_code, items_count=len(catalog_data))
+                if res.status_code >= 400:
+                    logger.warning(f"Edge catalog sync returned HTTP {res.status_code}: {res.text[:200]}")
         except Exception as e:
             logger.debug(f"Edge catalog sync notice: {e}")
 

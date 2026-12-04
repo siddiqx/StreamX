@@ -171,8 +171,12 @@ function isValidBackendUrl(rawUrl) {
     return (
       host === "localhost" ||
       host === "127.0.0.1" ||
+      host.endsWith(".hf.space") ||
       host.endsWith(".trycloudflare.com") ||
       host.endsWith(".onrender.com") ||
+      host.endsWith(".up.railway.app") ||
+      host.endsWith(".fly.dev") ||
+      host.endsWith(".koyeb.app") ||
       host.endsWith(".workers.dev")
     );
   } catch {
@@ -280,13 +284,17 @@ async function getDynamicCatalog(env) {
     return cachedCatalog;
   }
 
-  // Step 1: Pre-populate snapshot map with embedded catalog snapshot (guaranteed 76 items with posters & backdrops)
-  let snapshotMap = new Map();
-  let snapshotList = Array.isArray(embeddedSnapshot) && embeddedSnapshot.length > 0 ? [...embeddedSnapshot] : [];
-  for (const item of snapshotList) {
-    if (item.drive_file_id) snapshotMap.set(item.drive_file_id, item);
-    if (item.filename) snapshotMap.set(item.filename.toLowerCase().trim(), item);
-  }
+  // Step 1: Pre-populate snapshot map with embedded catalog snapshot
+  const snapshotMap = new Map();
+  const mergeSnapshotItems = (items) => {
+    if (!Array.isArray(items)) return;
+    for (const item of items) {
+      if (!item) continue;
+      if (item.drive_file_id) snapshotMap.set(item.drive_file_id, item);
+      if (item.filename) snapshotMap.set(item.filename.toLowerCase().trim(), item);
+    }
+  };
+  mergeSnapshotItems(embeddedSnapshot);
 
   // Step 2: Fetch pre-enriched GitHub metadata snapshot to pick up any newer additions
   try {
@@ -296,18 +304,23 @@ async function getDynamicCatalog(env) {
     });
     if (ghRes.ok) {
       const remoteList = await ghRes.json();
-      if (Array.isArray(remoteList) && remoteList.length >= snapshotList.length) {
-        snapshotList = remoteList;
-        snapshotMap.clear();
-        for (const item of snapshotList) {
-          if (item.drive_file_id) snapshotMap.set(item.drive_file_id, item);
-          if (item.filename) snapshotMap.set(item.filename.toLowerCase().trim(), item);
-        }
-      }
+      mergeSnapshotItems(remoteList);
     }
   } catch (err) {
     console.debug("GitHub catalog snapshot fetch error:", err);
   }
+
+  // Step 3: Overlay KV-persisted catalog pushed by the backend (/api/catalog/sync)
+  if (env?.STREAMX_CACHE) {
+    try {
+      const kvList = await env.STREAMX_CACHE.get("catalog_snapshot", "json");
+      mergeSnapshotItems(kvList);
+    } catch (err) {
+      console.debug("KV catalog_snapshot fetch error:", err);
+    }
+  }
+
+  const snapshotList = Array.from(new Set(snapshotMap.values()));
 
   // Strategy A: Live query directly to Google Drive API
   try {
@@ -673,6 +686,36 @@ async function handleTelegramWebhook(request, env, rawBase) {
       return new Response("OK", { status: 200 });
     }
 
+    if (["/retry", "/resume"].includes(cmd)) {
+      const currentTransfers = await getEdgeTransfers(env);
+      let retried = 0;
+      for (const t of currentTransfers) {
+        if (t.status === "FAILED" || t.status === "RETRYING") {
+          t.status = "QUEUED";
+          t.error_message = null;
+          t.updated_at = new Date().toISOString();
+          retried++;
+        }
+      }
+      if (retried > 0) {
+        await saveEdgeTransfers(env, currentTransfers);
+        await sendTelegram(
+          chatId,
+          `🔄 <b>StreamX — Re-queued ${retried} Transfer(s)</b>\n\n` +
+          `Failed transfers have been reset to <code>QUEUED</code> and will resume automatically when the worker picks them up.`,
+          msgId
+        );
+      } else {
+        await sendTelegram(
+          chatId,
+          `✨ <b>StreamX — No Failed Transfers</b>\n\n` +
+          `There are no failed transfers to retry right now. Use /queue to check active downloads.`,
+          msgId
+        );
+      }
+      return new Response("OK", { status: 200 });
+    }
+
     if (cmd.startsWith("/")) {
       await sendTelegram(
         chatId,
@@ -843,6 +886,13 @@ export default {
         if (Array.isArray(incoming) && incoming.length > 0) {
           cachedCatalog = incoming;
           cachedCatalogTime = Date.now();
+          if (env?.STREAMX_CACHE) {
+            try {
+              await env.STREAMX_CACHE.put("catalog_snapshot", JSON.stringify(incoming));
+            } catch (kvErr) {
+              console.warn("KV put catalog_snapshot error:", kvErr);
+            }
+          }
           return new Response(JSON.stringify({ ok: true, count: cachedCatalog.length }), {
             status: 200,
             headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": origin },
