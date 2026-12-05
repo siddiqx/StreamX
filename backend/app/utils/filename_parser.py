@@ -86,8 +86,10 @@ def _strip_channel_tags(value: str) -> str:
     value = re.sub(r"(?<![A-Za-z0-9])@[A-Za-z0-9_]+(?=\s*[-–—:|~]|\s+\[|\s+$)", " ", value)
     # Channel tag before trailing bracket or extension/end
     value = re.sub(r"(?<![A-Za-z0-9])@[A-Za-z0-9_]+(?=[._ -]*(?:\[|$))", " ", value)
+    # Channel tag with underscores followed by whitespace (e.g. @Filmbox_Studios Title)
+    value = re.sub(r"(?<![A-Za-z0-9])@[A-Za-z0-9_]+(?=\s)", " ", value)
     # Channel tag followed by an underscore or separator before a title word
-    value = re.sub(r"(?<![A-Za-z0-9])@[A-Za-z0-9]+(?=[._ -])", " ", value)
+    value = re.sub(r"(?<![A-Za-z0-9])@[A-Za-z0-9]+(?=[._-])", " ", value)
     # General standalone @handle
     value = re.sub(r"(?<![A-Za-z0-9])@[A-Za-z0-9_]+", " ", value)
     value = re.sub(r"[\u2122\u00AE\u00A9]", " ", value)
@@ -149,6 +151,7 @@ def parse_filename(filename: str) -> ParsedMedia:
         raw = raw[:MAX_PARSED_FILENAME_LENGTH]
     working = _remove_extension(raw)
     working = _strip_channel_tags(working)
+    working = re.sub(r"(?i)^\s*(?:OVA|OAD|ONA)\s*[-–—:|]+\s*(?=[A-Za-z0-9])", "", working)
 
     quality = None
     if re.search(r"(?i)(?:2160p|(?<!\w)4k(?!\w)|uhd|8k)", working):

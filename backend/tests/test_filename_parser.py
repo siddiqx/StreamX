@@ -392,3 +392,15 @@ def test_bracketed_episode_without_season():
     assert p.episode == 1
     assert p.quality == "720p"
     assert p.media_type == "tv"
+
+def test_channel_with_underscore_before_space_stripped():
+    p = parse_filename("@Filmbox_Studios Ben 10 Omniverse S01 EP01.mkv")
+    assert p.clean_title == "Ben 10 Omniverse"
+    assert p.season == 1
+    assert p.episode == 1
+
+
+def test_leading_ova_prefix_stripped():
+    p = parse_filename("OVA - Departures [Sub] 1080p @Anime_x_Universe.mkv")
+    assert p.clean_title == "Departures"
+    assert p.quality == "1080p"
