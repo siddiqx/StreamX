@@ -215,10 +215,11 @@ class TransferWorker:
                     t.scheduled_retry_at = None
                     changed = True
 
-            # Auto-recover older transiently failed transfers after 10 minutes of cooling down
+            # Auto-recover recent transiently failed transfers (within 24h) after 10 minutes of cooling down
             failed_stmt = select(TelegramTransfer).where(
                 TelegramTransfer.status == TransferStatus.FAILED,
                 TelegramTransfer.is_deleted.is_(False),
+                TelegramTransfer.created_at >= utc_now() - timedelta(hours=24),
                 TelegramTransfer.completed_at <= utc_now() - timedelta(minutes=10),
             )
             failed_rows = (await session.execute(failed_stmt)).scalars().all()
@@ -226,7 +227,10 @@ class TransferWorker:
                 if t.error_category not in {
                     ErrorCategory.DRIVE_AUTH_FAILED,
                     ErrorCategory.DRIVE_PERMISSION_DENIED,
+                    ErrorCategory.DRIVE_QUOTA_EXCEEDED,
                     ErrorCategory.TELEGRAM_FORWARD_FAILED,
+                    ErrorCategory.TELEGRAM_AUTH_REVOKED,
+                    ErrorCategory.TELEGRAM_MESSAGE_NOT_FOUND,
                 }:
                     log_event("AUTO_RECOVERING_FAILED_TRANSFER", transfer_id=t.id, filename=t.filename)
                     t.status = TransferStatus.QUEUED
