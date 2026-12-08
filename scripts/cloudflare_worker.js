@@ -1454,7 +1454,8 @@ export default {
       }
     }
 
-    const targetUrl = new URL(rawBase + url.pathname + url.search);
+    const backendPath = url.pathname.replace(/^\/api(?=\/)/, "");
+    const targetUrl = new URL(rawBase + backendPath + url.search);
 
     // Forward original headers to backend
     const newHeaders = new Headers(request.headers);
@@ -1474,7 +1475,7 @@ export default {
 
     try {
       const controller = new AbortController();
-      const timeoutId = !isStream ? setTimeout(() => controller.abort(), 4000) : null;
+      const timeoutId = !isStream ? setTimeout(() => controller.abort(), 8000) : null;
       if (timeoutId) {
         fetchInit.signal = controller.signal;
       }
@@ -1516,22 +1517,8 @@ export default {
         try {
           const clone = response.clone();
           const liveTransfers = await clone.json();
-          if (Array.isArray(liveTransfers) && liveTransfers.length > 0) {
+          if (Array.isArray(liveTransfers)) {
             ctx.waitUntil(saveEdgeTransfers(env, liveTransfers));
-          } else if (Array.isArray(liveTransfers) && liveTransfers.length === 0) {
-            const kvTransfers = await getEdgeTransfers(env);
-            if (kvTransfers.length > 0) {
-              return new Response(JSON.stringify(kvTransfers), {
-                status: 200,
-                headers: {
-                  "Content-Type": "application/json",
-                  "Access-Control-Allow-Origin": origin,
-                  "Access-Control-Allow-Credentials": "true",
-                  "Cache-Control": "no-cache, no-store, must-revalidate",
-                  "X-StreamX-Source": "edge-kv",
-                },
-              });
-            }
           }
         } catch (_) {}
       }

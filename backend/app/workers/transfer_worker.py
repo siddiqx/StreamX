@@ -315,6 +315,7 @@ class TransferWorker:
             filename=filename,
             size=expected_size,
         )
+        asyncio.create_task(self.broadcast_transfers_to_edge())
 
         task = asyncio.create_task(
             self._run_job_with_semaphore(

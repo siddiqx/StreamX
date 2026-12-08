@@ -10,6 +10,7 @@ httpx>=0.28.0
 
 # Telegram MTProto & Bot Ingestion
 telethon>=1.45.0
+cryptg>=0.6.0
 pyaes>=1.6.1
 rsa>=4.9.1
 
