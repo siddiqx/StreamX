@@ -1135,10 +1135,19 @@ class TelegramBotService:
                 new_count = 0
                 enqueued_transfers = []
                 # Process in chronological order (oldest to newest) so Episode 1 is enqueued before Episode 2, 3, 4
+                now_utc = datetime.now(timezone.utc)
                 for m in reversed(messages):
                     file_obj = getattr(m, "file", None)
                     if not file_obj:
                         continue
+
+                    # Ignore historical messages older than 24 hours so restarts never re-enqueue old transfers
+                    m_date = getattr(m, "date", None)
+                    if m_date is not None:
+                        if m_date.tzinfo is None:
+                            m_date = m_date.replace(tzinfo=timezone.utc)
+                        if (now_utc - m_date).total_seconds() > 86400:
+                            continue
 
                     # Robust filename extraction (handles files where DocumentAttributeFilename is missing)
                     fname = getattr(file_obj, "name", None)
@@ -1227,6 +1236,14 @@ class TelegramBotService:
         except Exception as e:
             logger.warning(f"MTProto message sync check error: {e}", exc_info=True)
             return 0
+        finally:
+            # Disconnect idle MTProto socket if no transfer is active (prevents AuthKeyDuplicatedError on cloud rolling deploys)
+            try:
+                from app.workers.transfer_worker import transfer_worker
+                if not transfer_worker.active_jobs:
+                    await mtproto_service.disconnect()
+            except Exception:
+                pass
 
     async def ensure_webhook_registered(self) -> bool:
         """Ensure Telegram webhook is correctly registered with Cloudflare Worker 24/7 gateway.

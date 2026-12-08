@@ -81,6 +81,7 @@ class TransferWorker:
         self.semaphore = asyncio.Semaphore(self.max_concurrent_transfers)
         self.active_tasks = set()
         self.active_jobs = {}  # transfer_id -> (task, stop_event)
+        self._auth_revoked_notified = False
 
     def cancel_transfer(self, transfer_id: int) -> bool:
         """Cancel an in-flight transfer immediately without retry or failure notification."""
@@ -379,6 +380,7 @@ class TransferWorker:
                     category = classify_error(e)
                     retryable = category not in {
                         ErrorCategory.TELEGRAM_FORWARD_FAILED,
+                        ErrorCategory.TELEGRAM_AUTH_REVOKED,
                         ErrorCategory.DRIVE_AUTH_FAILED,
                         ErrorCategory.DRIVE_PERMISSION_DENIED,
                         ErrorCategory.DRIVE_QUOTA_EXCEEDED,
@@ -410,10 +412,18 @@ class TransferWorker:
                     # Only send failure notification on terminal failure (not on retries) and never in tests
                     is_test = settings.STREAMX_ENV == "testing" or bool(os.getenv("PYTEST_CURRENT_TEST"))
                     if not is_test and t and t.status == TransferStatus.FAILED and not getattr(t, "is_deleted", False):
-                        user_text = self._build_error_notification(
-                            transfer_id, filename, category, TransferStatus.FAILED
-                        )
-                        await bot_service.send_message(chat_id=chat_id, text=user_text)
+                        if category == ErrorCategory.TELEGRAM_AUTH_REVOKED:
+                            if not self._auth_revoked_notified:
+                                self._auth_revoked_notified = True
+                                user_text = self._build_error_notification(
+                                    transfer_id, filename, category, TransferStatus.FAILED
+                                )
+                                await bot_service.send_message(chat_id=chat_id, text=user_text)
+                        else:
+                            user_text = self._build_error_notification(
+                                transfer_id, filename, category, TransferStatus.FAILED
+                            )
+                            await bot_service.send_message(chat_id=chat_id, text=user_text)
         finally:
             self.active_jobs.pop(transfer_id, None)
 

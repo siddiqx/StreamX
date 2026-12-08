@@ -18,6 +18,7 @@ class ErrorCategory(str, enum.Enum):
     TELEGRAM_FORWARD_FAILED = "TELEGRAM_FORWARD_FAILED"
     TELEGRAM_DOWNLOAD_FAILED = "TELEGRAM_DOWNLOAD_FAILED"
     TELEGRAM_MESSAGE_NOT_FOUND = "TELEGRAM_MESSAGE_NOT_FOUND"
+    TELEGRAM_AUTH_REVOKED = "TELEGRAM_AUTH_REVOKED"
 
     # --- Google Drive ---
     DRIVE_AUTH_FAILED = "DRIVE_AUTH_FAILED"
@@ -36,6 +37,7 @@ class ErrorCategory(str, enum.Enum):
 # be retried indefinitely — the operator has to fix config and then re-queue.
 PERMANENT_CATEGORIES = frozenset({
     ErrorCategory.TELEGRAM_FORWARD_FAILED,
+    ErrorCategory.TELEGRAM_AUTH_REVOKED,
     ErrorCategory.DRIVE_AUTH_FAILED,
     ErrorCategory.DRIVE_PERMISSION_DENIED,
     ErrorCategory.DRIVE_QUOTA_EXCEEDED,
@@ -51,6 +53,9 @@ CATEGORY_USER_MESSAGE = {
     ErrorCategory.TELEGRAM_MESSAGE_NOT_FOUND:
         "The source media could not be located in Telegram. "
         "Please re-send the file and try again.",
+    ErrorCategory.TELEGRAM_AUTH_REVOKED:
+        "Telegram MTProto session expired or was revoked (AuthKeyDuplicatedError). "
+        "Administrator must re-generate TELEGRAM_SESSION_STRING.",
     ErrorCategory.DRIVE_AUTH_FAILED:
         "Upload could not be completed: the server's Google Drive configuration is unavailable. "
         "Administrator attention required.",
@@ -141,6 +146,8 @@ def classify_error(exc: BaseException) -> ErrorCategory:
     msg = str(exc).lower()
 
     # Telegram side
+    if "authkeyduplicated" in msg or "session string has been revoked" in msg or "re-generate telegram_session_string" in msg or isinstance(exc, PermissionError):
+        return ErrorCategory.TELEGRAM_AUTH_REVOKED
     if "could not locate media" in msg or "no media found" in msg:
         return ErrorCategory.TELEGRAM_MESSAGE_NOT_FOUND
 

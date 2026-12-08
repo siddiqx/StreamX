@@ -38,6 +38,9 @@ async def _run_bot_supervisor() -> None:
 
 async def _run_transfer_worker_supervisor() -> None:
     """Watchdog loop to keep MTProto transfer worker running 24/7 with automatic restart."""
+    if os.getenv("RENDER"):
+        # Allow old rolling-deploy container to drain and disconnect MTProto before new container connects
+        await asyncio.sleep(35)
     while True:
         try:
             await transfer_worker.start()
@@ -64,6 +67,9 @@ async def _run_telegram_sync_supervisor(
     initial_drive_sync_task: Optional[asyncio.Task] = None,
 ) -> None:
     """Watchdog loop to keep MTProto sync scanning for queued media immediately on boot and every 30s."""
+    if os.getenv("RENDER"):
+        # Allow old rolling-deploy container to drain and disconnect MTProto before new container connects
+        await asyncio.sleep(35)
     if initial_drive_sync_task is not None:
         try:
             await asyncio.wait_for(asyncio.shield(initial_drive_sync_task), timeout=30.0)
